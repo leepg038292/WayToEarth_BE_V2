@@ -32,6 +32,22 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
     }
 
+    @ExceptionHandler(RunningSessionNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleRunningSessionNotFoundException(RunningSessionNotFoundException e) {
+        log.warn("러닝 세션 없음: {}", e.getMessage());
+
+        ErrorResponse response = ErrorResponse.builder()
+                .success(false)
+                .error(ErrorDetail.builder()
+                        .code("RUNNING_SESSION_NOT_FOUND")
+                        .message(e.getMessage())
+                        .build())
+                .timestamp(LocalDateTime.now())
+                .build();
+
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
+    }
+
     @ExceptionHandler(DuplicateResourceException.class)
     public ResponseEntity<ErrorResponse> handleDuplicateResourceException(DuplicateResourceException e) {
         log.error("중복 리소스 예외: {}", e.getMessage());

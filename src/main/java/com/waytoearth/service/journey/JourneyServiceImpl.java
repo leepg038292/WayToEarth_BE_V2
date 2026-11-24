@@ -154,24 +154,23 @@ public class JourneyServiceImpl implements JourneyService {
         progress.setSessionId(request.sessionId());
 
         // 러닝 레코드 완료 처리
+        // E7: 예외를 잡지 않는다. completeRunning은 같은 트랜잭션에 참여하므로, 예외가 나면 이미 rollback-only라
+        // catch로 삼켜도 커밋 시점에 UnexpectedRollbackException(500)으로 여정까지 롤백됐다(카드 D3 실측).
+        // 규칙(설계 06 §2 E7): 러닝 완료가 실패하면 여정 진행도 저장하지 않고 원래 예외의 상태(404/403 등)를 돌려준다.
         if (request.durationSeconds() != null && request.calories() != null) {
-            try {
-                RunningCompleteRequest runningCompleteRequest = RunningCompleteRequest.builder()
-                        .sessionId(request.sessionId())
-                        .distanceMeters((int) (request.distanceKm() * 1000)) // km -> meters
-                        .durationSeconds(request.durationSeconds())
-                        .averagePaceSeconds(request.averagePaceSeconds() != null ? request.averagePaceSeconds() : 0)
-                        .calories(request.calories())
-                        .build();
+            RunningCompleteRequest runningCompleteRequest = RunningCompleteRequest.builder()
+                    .sessionId(request.sessionId())
+                    .distanceMeters((int) (request.distanceKm() * 1000)) // km -> meters
+                    .durationSeconds(request.durationSeconds())
+                    .averagePaceSeconds(request.averagePaceSeconds() != null ? request.averagePaceSeconds() : 0)
+                    .calories(request.calories())
+                    .build();
 
-                AuthenticatedUser authUser = new AuthenticatedUser(progress.getUser().getId(), progress.getUser().getRole());
-                runningService.completeRunning(authUser, runningCompleteRequest);
+            AuthenticatedUser authUser = new AuthenticatedUser(progress.getUser().getId(), progress.getUser().getRole());
+            runningService.completeRunning(authUser, runningCompleteRequest);
 
-                log.info("러닝 레코드 완료: sessionId={}, 거리={}km, 시간={}초",
-                        request.sessionId(), request.distanceKm(), request.durationSeconds());
-            } catch (Exception e) {
-                log.warn("러닝 레코드 완료 중 오류 발생: sessionId={}, error={}", request.sessionId(), e.getMessage());
-            }
+            log.info("러닝 레코드 완료: sessionId={}, 거리={}km, 시간={}초",
+                    request.sessionId(), request.distanceKm(), request.durationSeconds());
         }
 
         UserJourneyProgressEntity updatedProgress = progressRepository.save(progress);
