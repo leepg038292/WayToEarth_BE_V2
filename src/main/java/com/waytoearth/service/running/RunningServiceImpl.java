@@ -112,11 +112,18 @@ public class RunningServiceImpl implements RunningService {
             throw new InvalidParameterException("sessionId는 필수입니다.");
         }
 
-        RunningRecord record = runningRecordRepository.findBySessionId(request.getSessionId())
+        // E3: 행 잠금으로 읽는다. 잠금 없이 읽으면 완료 커밋 전 스냅샷(미완료·RUNNING)을 들고 있다가
+        // 완료 뒤에 엔티티 전 컬럼을 덮어써 완료를 지웠다(카드 D4). 잠금은 같은 기록의 동시 update끼리의
+        // 데드락(좌표 INSERT의 부모 S락 → 기록 UPDATE X락)도 줄 세워 없앤다.
+        RunningRecord record = runningRecordRepository.findBySessionIdWithLock(request.getSessionId())
                 .orElseThrow(() -> new RunningSessionNotFoundException("세션을 찾을 수 없습니다."));
 
         if (!record.getUser().getId().equals(authUser.getUserId())) {
             throw new UnauthorizedAccessException("해당 세션에 대한 권한이 없습니다.");
+        }
+
+        if (ignoreIfCompleted(record, "update")) {
+            return;
         }
 
         record.setDistance(BigDecimal.valueOf(request.getDistanceMeters() / 1000.0));
@@ -148,6 +155,10 @@ public class RunningServiceImpl implements RunningService {
             throw new UnauthorizedAccessException("해당 세션에 대한 권한이 없습니다.");
         }
 
+        if (ignoreIfCompleted(record, "pause")) {
+            return;
+        }
+
         record.setStatus(RunningStatus.PAUSED);
         runningRecordRepository.save(record);
     }
@@ -165,8 +176,25 @@ public class RunningServiceImpl implements RunningService {
             throw new UnauthorizedAccessException("해당 세션에 대한 권한이 없습니다.");
         }
 
+        if (ignoreIfCompleted(record, "resume")) {
+            return;
+        }
+
         record.setStatus(RunningStatus.RUNNING);
         runningRecordRepository.save(record);
+    }
+
+    /**
+     * E3·E4: 완료된 기록에 뒤늦게 온 update·pause·resume은 아무것도 바꾸지 않고 정상 응답(200)으로 끝낸다.
+     * 앱은 이 응답을 쓰지 않는다(폰 pause·resume은 에러를 삼키고, 워치 update는 응답을 안 기다림) — 409를 돌려도 받는 쪽이 없다.
+     * 호출 전에 행 잠금으로 읽었어야 완료 커밋 이후의 상태를 본다.
+     */
+    private boolean ignoreIfCompleted(RunningRecord record, String action) {
+        if (Boolean.TRUE.equals(record.getIsCompleted())) {
+            log.info("완료된 세션의 {} 요청 무시: sessionId={}, recordId={}", action, record.getSessionId(), record.getId());
+            return true;
+        }
+        return false;
     }
 
     /**
