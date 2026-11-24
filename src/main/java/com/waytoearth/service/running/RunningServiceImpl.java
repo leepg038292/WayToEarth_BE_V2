@@ -422,7 +422,11 @@ public class RunningServiceImpl implements RunningService {
         var blob = runningRouteBlobRepository.findDataByRunningRecordId(recordId);
         if (blob.isPresent()) {
             try {
-                return RouteCodec.decode(blob.get()).stream()
+                // archive·running_route는 sequence 정렬로 돌려준다 → blob도 같은 순서로(07 B11, 검토 지적 #7).
+                // List.sort는 안정 정렬이라 같은 sequence(레거시 E6 중복)끼리는 저장 순서 유지.
+                List<RoutePointData> decoded = new java.util.ArrayList<>(RouteCodec.decode(blob.get()));
+                decoded.sort(java.util.Comparator.comparingInt(RoutePointData::sequence));
+                return decoded.stream()
                         .map(RunningServiceImpl::toResponsePoint)
                         .collect(Collectors.toList());
             } catch (RouteCodecException e) {

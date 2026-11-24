@@ -127,6 +127,38 @@ class RouteCodecTest {
     }
 
     @Test
+    void 골든_벡터_형식_명세와_바이트가_일치() {
+        // 검토 지적 #4: 왕복 시험만으로는 인코더·디코더의 대칭 결함(비트 순서·zigzag 방향·필드 순서)이 상쇄됨.
+        // 기대 바이트는 코덱과 무관한 Python 계산(07 §3.5)으로 06 §5.5·07 C1~C9 명세대로 만든 값.
+        List<RoutePointData> pts = List.of(
+                new RoutePointData(1, 37.000001, 127.0, null, 150, null, null, null),
+                new RoutePointData(2, 37.000003, 127.000002, null, null, null, null, null));
+        byte[] expected = bytes(
+                0x57, 0x54, 0x52, 0x31,   // "WTR1"
+                0x01, 0x00, 0x06,         // version 1, flags 0(무압축), coordDigits 6
+                0x02,                     // pointCount 2
+                0x05, 0x04,               // fieldMask = LATLON|HEART, partialMask = HEART
+                0x74, 0x69, 0x18, 0x28, // CRC-32(헤더 앞부분 + 본문) — Python zlib.crc32로 계산(07 C18)
+                0x02,                     // firstSequence 1 → zigzag 2
+                0x82, 0xCD, 0xA4, 0x23,   // lat0 37000001 → zigzag 74000002
+                0x80, 0xF7, 0x8E, 0x79,   // lon0 127000000 → zigzag 254000000
+                0x04, 0x04,               // lat +2, lon +2
+                0x01,                     // heart 존재 비트맵: 점0만
+                0xAC, 0x02);              // heart 150 → zigzag 300
+        assertArrayEquals(expected, RouteCodec.encode(pts, 6, RouteCodec.Compression.NEVER));
+        List<RoutePointData> back = RouteCodec.decode(expected);
+        assertEquals(150, back.get(0).heartRate());
+        assertNull(back.get(1).heartRate());
+        assertEquals(37.000003, back.get(1).latitude(), 1e-12);
+    }
+
+    private static byte[] bytes(int... v) {
+        byte[] b = new byte[v.length];
+        for (int i = 0; i < v.length; i++) b[i] = (byte) v[i];
+        return b;
+    }
+
+    @Test
     void 같은_입력은_같은_바이트() {
         List<RoutePointData> pts = RouteFixtures.realistic(1000, 8L);
         assertArrayEquals(RouteCodec.encode(pts), RouteCodec.encode(new ArrayList<>(pts)));
@@ -204,6 +236,7 @@ class RouteCodecTest {
     void 무작위_손상은_RouteCodecException_아니면_정상디코딩_다른예외_없음() {
         Random rnd = new Random(2026);
         int rejected = 0;
+        int[] silent = new int[3];
         for (RouteCodec.Compression c : RouteCodec.Compression.values()) {
             byte[] good = RouteCodec.encode(RouteFixtures.realistic(500, 12L), 6, c);
             for (int t = 0; t < 3000; t++) {
@@ -211,13 +244,18 @@ class RouteCodecTest {
                 int flips = 1 + rnd.nextInt(4);
                 for (int f = 0; f < flips; f++) bad[rnd.nextInt(bad.length)] ^= (byte) (1 << rnd.nextInt(8));
                 try {
-                    RouteCodec.decode(bad);
+                    List<RoutePointData> out = RouteCodec.decode(bad);
+                    if (!out.equals(RouteCodec.decode(good))) silent[c.ordinal()]++; // 오류 없이 다른 값 = 조용한 손상
                 } catch (RouteCodecException e) {
                     rejected++;
                 }
             }
         }
+        // 검토 지적 #8: CRC32 도입 전 조용한 손상 AUTO 619·NEVER 2176·ALWAYS 617 / 3000회(07 §3.6) → 도입 후 0이어야 함.
+        System.out.printf("[fuzz] mode별 조용한 손상(3000회 중): AUTO=%d NEVER=%d ALWAYS=%d, 거절 합=%d%n",
+                silent[0], silent[1], silent[2], rejected);
         assertTrue(rejected > 0, "손상 입력이 하나도 거절되지 않음 — 시험이 비어 있음");
+        assertArrayEquals(new int[]{0, 0, 0}, silent, "오류 없이 다른 값으로 디코딩된 손상 입력이 있음(CRC 무력)");
     }
 
     // ------------------------------------------------------------ 도우미

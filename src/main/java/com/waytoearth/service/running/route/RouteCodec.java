@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
 import java.util.zip.DataFormatException;
+import java.util.zip.CRC32;
 import java.util.zip.Deflater;
 import java.util.zip.Inflater;
 
@@ -16,7 +17,8 @@ import java.util.zip.Inflater;
  * <pre>
  * [헤더, 압축 안 함]
  *   magic "WTR1"(4B) | formatVersion(1B)=1 | flags(1B: bit0=본문 deflate) | coordDigits(1B: 5~7)
- *   pointCount(varint) | fieldMask(1B) | partialMask(1B)
+ *   pointCount(varint) | fieldMask(1B) | partialMask(1B) | crc32(4B, big-endian)
+ *   crc32 = CRC-32(IEEE)(헤더의 crc32 앞부분 전체 + 압축 전 본문) — 조용한 손상 방지(07 C18)
  * [본문, flags bit0이면 deflate]
  *   firstSequence(zigzag varint)
  *   필드마다(비트 순서): [partialMask에 있으면 존재 비트맵 ceil(n/8)B] + 값 있는 점의 "이전 값과의 차이"(zigzag varint)
@@ -153,14 +155,23 @@ public final class RouteCodec {
             }
         }
 
-        Buf out = new Buf(payload.length + 16);
-        out.bytes(MAGIC);
-        out.raw(FORMAT_VERSION);
-        out.raw(deflated ? FLAG_DEFLATE : 0);
-        out.raw(coordDigits);
-        out.varint(n);
-        out.raw(fieldMask);
-        out.raw(partialMask);
+        Buf head = new Buf(16);
+        head.bytes(MAGIC);
+        head.raw(FORMAT_VERSION);
+        head.raw(deflated ? FLAG_DEFLATE : 0);
+        head.raw(coordDigits);
+        head.varint(n);
+        head.raw(fieldMask);
+        head.raw(partialMask);
+        byte[] headBytes = head.toByteArray();
+        long crc = crc32(headBytes, raw);
+
+        Buf out = new Buf(headBytes.length + 4 + payload.length);
+        out.bytes(headBytes);
+        out.raw((int) (crc >>> 24));
+        out.raw((int) (crc >>> 16));
+        out.raw((int) (crc >>> 8));
+        out.raw((int) crc);
         out.bytes(payload);
         return out.toByteArray();
     }
@@ -187,8 +198,13 @@ public final class RouteCodec {
         int fieldMask = r.headerFieldMask;
         int partialMask = r.headerPartialMask;
 
+        int headEnd = r.pos;
+        long storedCrc = ((long) r.u8() << 24) | ((long) r.u8() << 16) | ((long) r.u8() << 8) | r.u8();
         byte[] rest = Arrays.copyOfRange(data, r.pos, data.length);
         byte[] bodyBytes = (flags & FLAG_DEFLATE) != 0 ? inflate(rest) : rest;
+        if (crc32(Arrays.copyOf(data, headEnd), bodyBytes) != storedCrc) {
+            throw new RouteCodecException("CRC32 불일치(손상)");
+        }
         Reader b = new Reader(bodyBytes);
 
         long firstSeq = b.zigzag();
@@ -336,6 +352,13 @@ public final class RouteCodec {
             throw new RouteCodecException(field + " 값이 int 범위 밖: " + v);
         }
         return (int) v;
+    }
+
+    private static long crc32(byte[] head, byte[] body) {
+        CRC32 c = new CRC32();
+        c.update(head);
+        c.update(body);
+        return c.getValue();
     }
 
     private static byte[] deflate(byte[] raw, int level) {
