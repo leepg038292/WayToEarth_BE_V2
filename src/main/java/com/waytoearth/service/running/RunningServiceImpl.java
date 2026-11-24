@@ -234,6 +234,12 @@ public class RunningServiceImpl implements RunningService {
 
         BigDecimal distanceKm = BigDecimal.valueOf(request.getDistanceMeters() / 1000.0);
 
+        // 사용자 행 X잠금을 기록 저장보다 먼저 잡는다 (E10).
+        // 기록을 먼저 저장하면 FK 검사로 users 행에 S잠금이 걸리고, 같은 사용자의 다른 완료도 S를 쥔 채
+        // 둘 다 X로 올리려다 데드락 → 한쪽 500·기록 유실 (D5-20261125-003744: 동시 완료 20건 중 4건).
+        // X를 먼저 잡으면 같은 사용자의 완료끼리는 줄을 선다.
+        userRepository.updateRunningStatsAtomic(authUser.getUserId(), distanceKm);
+
         record.complete(
                 distanceKm,
                 request.getDurationSeconds(),
@@ -262,9 +268,6 @@ public class RunningServiceImpl implements RunningService {
 
         RunningRecord savedRecord = runningRecordRepository.save(record);
         runningRecordRepository.flush();
-
-        // 동시성 안전한 원자적 통계 업데이트
-        userRepository.updateRunningStatsAtomic(authUser.getUserId(), distanceKm);
 
         User user = record.getUser();
 
