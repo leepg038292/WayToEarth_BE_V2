@@ -14,9 +14,13 @@ import com.waytoearth.entity.running.RunningRouteArchive;
 import com.waytoearth.entity.user.User;
 import com.waytoearth.event.RunningRouteArchiveRequestedEvent;
 import com.waytoearth.event.RunningRouteArchiveRequestedEvent.PointSnapshot;
+import com.waytoearth.service.running.route.RouteCodec;
+import com.waytoearth.service.running.route.RouteCodecException;
+import com.waytoearth.service.running.route.RoutePointData;
 import com.waytoearth.exception.*;
 import com.waytoearth.repository.running.RunningRecordRepository;
 import com.waytoearth.repository.running.RunningRouteArchiveRepository;
+import com.waytoearth.repository.running.RunningRouteBlobRepository;
 import com.waytoearth.repository.running.RunningRouteRepository;
 import com.waytoearth.repository.user.UserRepository;
 import com.waytoearth.security.AuthenticatedUser;
@@ -48,6 +52,7 @@ public class RunningServiceImpl implements RunningService {
     private final RunningRecordRepository runningRecordRepository;
     private final RunningRouteRepository runningRouteRepository;
     private final RunningRouteArchiveRepository runningRouteArchiveRepository;
+    private final RunningRouteBlobRepository runningRouteBlobRepository;
     private final UserRepository userRepository;
     private final EmblemService emblemService;  // 엠블럼 자동 지급
     private final com.waytoearth.service.crew.CrewStatisticsUpdater crewStatisticsUpdater;  // 크루 통계 반영 아웃박스 등록
@@ -408,10 +413,23 @@ public class RunningServiceImpl implements RunningService {
     }
 
     /**
-     * running_route_archive(복합키, 조회 빠름)를 먼저 시도하고, 없으면(아카이브 도입 이전 기록이거나
-     * 비동기 복제가 아직/영영 안 된 경우) running_route로 폴백한다.
+     * 조회 순서: running_route_blob(기록당 1행) → running_route_archive(복합키) → running_route (06 §5.8, 07 §5).
+     * blob이 없으면(Phase 2 이중 쓰기 이전 기록) 아카이브로, 아카이브도 없으면(도입 이전이거나 비동기 복제 실패)
+     * running_route로 내려간다. blob이 손상돼 디코딩이 실패해도 원본 테이블이 남아 있는 전환 기간에는
+     * 500 대신 다음 단계로 내려가고 오류 로그를 남긴다(07 B6).
      */
     private List<RunningCompleteResponse.RoutePoint> resolveRoutePoints(Long recordId) {
+        var blob = runningRouteBlobRepository.findDataByRunningRecordId(recordId);
+        if (blob.isPresent()) {
+            try {
+                return RouteCodec.decode(blob.get()).stream()
+                        .map(RunningServiceImpl::toResponsePoint)
+                        .collect(Collectors.toList());
+            } catch (RouteCodecException e) {
+                log.error("running_route_blob 디코딩 실패 — 아카이브/원본으로 폴백: runningRecordId={}", recordId, e);
+            }
+        }
+
         List<RunningRouteArchive> archived =
                 runningRouteArchiveRepository.findById_RunningRecordIdOrderById_SequenceAsc(recordId);
 
@@ -444,6 +462,21 @@ public class RunningServiceImpl implements RunningService {
                         .cumulativeDistanceMeters(rt.getCumulativeDistanceMeters())
                         .build())
                 .collect(Collectors.toList());
+    }
+
+    /** accuracy는 blob에 저장하지 않으므로 null(07 C11 — 서버·FE 모두 응답의 accuracy를 읽지 않음). */
+    private static RunningCompleteResponse.RoutePoint toResponsePoint(RoutePointData p) {
+        return RunningCompleteResponse.RoutePoint.builder()
+                .latitude(p.latitude())
+                .longitude(p.longitude())
+                .sequence(p.sequence())
+                .timestampSeconds(p.timestampSeconds())
+                .heartRate(p.heartRate())
+                .paceSeconds(p.paceSeconds())
+                .altitude(p.altitude())
+                .accuracy(null)
+                .cumulativeDistanceMeters(p.cumulativeDistanceMeters())
+                .build();
     }
 
     private String formatPace(Integer paceSeconds) {
