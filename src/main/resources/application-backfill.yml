@@ -1,0 +1,8 @@
+# 백필 전용 프로필(06 §8.1 순서 2, 07 §17 BF3): dev 등과 같이 켠다. 예) SPRING_PROFILES_ACTIVE=dev,backfill
+# 웹 서버를 띄우지 않고 RouteBlobBackfillRunner만 돌린 뒤 종료한다.
+spring:
+  main:
+    web-application-type: none
+backfill:
+  batch-size: ${BACKFILL_BATCH_SIZE:1000}
+  summary-path: ${BACKFILL_SUMMARY_PATH:}
