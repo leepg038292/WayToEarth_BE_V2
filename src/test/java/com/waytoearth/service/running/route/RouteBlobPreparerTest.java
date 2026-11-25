@@ -66,4 +66,47 @@ class RouteBlobPreparerTest {
         assertThat(prepared.outcome()).isEqualTo(PreparedRouteBlob.Outcome.ENCODE_FAILED);
         assertThat(prepared.data()).isNull();
     }
+
+    private double counter(String name) {
+        return registry.get(name).counter().count();
+    }
+
+    @Test
+    void 무효_좌표_점만_빼고_나머지는_저장한다() {   // 07 §18 R3-1b, 검토 d7-01
+        var pts = new ArrayList<RunningCompleteRequest.RoutePoint>();
+        pts.add(pt(1, 37.5, 127.0));
+        pts.add(pt(2, 1000.0, 127.0));                 // 위도 범위 밖
+        pts.add(pt(3, 37.5, null));                    // 경도 없음
+        pts.add(pt(4, 37.5, Double.POSITIVE_INFINITY)); // 경도 무한대
+        pts.add(pt(null, 37.5, 127.0));                // sequence 없음
+        pts.add(pt(6, -90.0, 180.0));                  // 경계값은 유효
+        pts.add(null);                                 // 점 자체가 null
+        var prepared = preparer.prepare(req(pts));
+        assertThat(prepared.outcome()).isEqualTo(PreparedRouteBlob.Outcome.ENCODED);
+        assertThat(prepared.decodedPoints()).extracting(RoutePointData::sequence).containsExactly(1, 6);
+        assertThat(counter("running.route.blob.points.dropped")).isEqualTo(5);
+        assertThat(count("encoded")).isEqualTo(1);
+        assertThat(count("encode_failed")).isZero();
+    }
+
+    @Test
+    void 고도가_무효면_점은_남기고_고도만_null() {
+        var bad = RunningCompleteRequest.RoutePoint.builder().sequence(2).latitude(37.5).longitude(127.0).altitude(1e15).build();
+        var nan = RunningCompleteRequest.RoutePoint.builder().sequence(3).latitude(37.5).longitude(127.0).altitude(Double.NaN).build();
+        var prepared = preparer.prepare(req(List.of(pt(1, 37.5, 127.0), bad, nan)));
+        assertThat(prepared.outcome()).isEqualTo(PreparedRouteBlob.Outcome.ENCODED);
+        assertThat(prepared.decodedPoints()).hasSize(3);
+        assertThat(prepared.decodedPoints().get(0).altitude()).isEqualTo(12.3);
+        assertThat(prepared.decodedPoints().get(1).altitude()).isNull();
+        assertThat(prepared.decodedPoints().get(2).altitude()).isNull();
+        assertThat(counter("running.route.blob.field.nulled")).isEqualTo(2);
+        assertThat(counter("running.route.blob.points.dropped")).isZero();
+    }
+
+    @Test
+    void 전부_무효면_ENCODE_FAILED() {
+        var prepared = preparer.prepare(req(List.of(pt(1, 999.0, 127.0), pt(2, null, null))));
+        assertThat(prepared.outcome()).isEqualTo(PreparedRouteBlob.Outcome.ENCODE_FAILED);
+        assertThat(counter("running.route.blob.points.dropped")).isEqualTo(2);
+    }
 }

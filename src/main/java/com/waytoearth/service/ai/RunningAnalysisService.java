@@ -4,15 +4,17 @@ import com.theokanning.openai.completion.chat.ChatCompletionResult;
 import com.waytoearth.dto.response.running.ai.RunningAnalysisResponse;
 import com.waytoearth.entity.running.RunningFeedback;
 import com.waytoearth.entity.running.RunningRecord;
-import com.waytoearth.entity.running.RunningRoute;
 import com.waytoearth.entity.user.User;
 import com.waytoearth.exception.DuplicateResourceException;
 import com.waytoearth.exception.InvalidParameterException;
 import com.waytoearth.exception.UserNotFoundException;
 import com.waytoearth.repository.running.RunningFeedbackRepository;
 import com.waytoearth.repository.running.RunningRecordRepository;
+import com.waytoearth.repository.running.RunningRouteBlobRepository;
 import com.waytoearth.repository.user.UserRepository;
 import com.waytoearth.service.ratelimit.AIAnalysisRateLimiter;
+import com.waytoearth.service.running.route.RouteCodec;
+import com.waytoearth.service.running.route.RouteCodecException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,6 +48,7 @@ public class RunningAnalysisService {
     private final RunningFeedbackRepository runningFeedbackRepository;
     private final UserRepository userRepository;
     private final AIAnalysisRateLimiter rateLimiter;
+    private final RunningRouteBlobRepository runningRouteBlobRepository;
 
     @Value("${openai.min-completed-records}")
     private int minCompletedRecords;
@@ -548,6 +551,35 @@ public class RunningAnalysisService {
         return pattern.toString();
     }
 
+    /** 구간 페이스 계산에 쓰는 점 하나의 두 값. */
+    private record PaceSample(Integer paceSeconds, Integer cumulativeDistanceMeters) {
+    }
+
+    /**
+     * 경로 점 읽기: running_route_blob 우선, 없으면(blob 도입 이전 레거시 기록) running_route (07 §18 결정 R3-2).
+     * 완료 API는 이제 blob만 쓰므로(06 §8.1 순서 3) running_route만 읽으면 새 기록의 구간 분석이 조용히 빠진다.
+     * running_route에 섞인 update 샘플은 pace가 null이라 원래도 아래 필터에서 빠졌다 → 결과는 같다.
+     * 폴백은 4단계(테이블 삭제)에서 같이 지운다.
+     */
+    private List<PaceSample> loadPaceSamples(RunningRecord record) {
+        var blob = runningRouteBlobRepository.findDataByRunningRecordId(record.getId());
+        if (blob.isPresent()) {
+            try {
+                return RouteCodec.decode(blob.get()).stream()
+                        .map(p -> new PaceSample(p.paceSeconds(), p.cumulativeDistanceMeters()))
+                        .toList();
+            } catch (RouteCodecException e) {
+                log.error("running_route_blob 디코딩 실패 — running_route로 폴백: runningRecordId={}", record.getId(), e);
+            }
+        }
+        if (record.getRoutes() == null) {
+            return List.of();
+        }
+        return record.getRoutes().stream()
+                .map(r -> new PaceSample(r.getPaceSeconds(), r.getCumulativeDistanceMeters()))
+                .toList();
+    }
+
     /**
      * 구간별 페이스 분석 (1km 단위)
      * - 초반/중반/후반 페이스 일관성
@@ -557,13 +589,14 @@ public class RunningAnalysisService {
      * @return 구간별 페이스 분석 결과 문자열
      */
     private String analyzeSegmentPace(RunningRecord currentRecord) {
-        if (currentRecord.getRoutes() == null || currentRecord.getRoutes().isEmpty()) {
+        List<PaceSample> samples = loadPaceSamples(currentRecord);
+        if (samples.isEmpty()) {
             return ""; // 구간 데이터 없음 (워치 미연동)
         }
 
-        // paceSeconds가 있는 route만 필터링
-        List<RunningRoute> routesWithPace = currentRecord.getRoutes().stream()
-                .filter(r -> r.getPaceSeconds() != null && r.getPaceSeconds() > 0)
+        // paceSeconds가 있는 점만 필터링
+        List<PaceSample> routesWithPace = samples.stream()
+                .filter(r -> r.paceSeconds() != null && r.paceSeconds() > 0)
                 .toList();
 
         if (routesWithPace.isEmpty()) {
@@ -572,10 +605,10 @@ public class RunningAnalysisService {
 
         // 1km 구간별 평균 페이스 계산
         Map<Integer, List<Integer>> paceByKm = new HashMap<>();
-        for (RunningRoute route : routesWithPace) {
-            if (route.getCumulativeDistanceMeters() != null) {
-                int km = route.getCumulativeDistanceMeters() / 1000; // 0km, 1km, 2km...
-                paceByKm.computeIfAbsent(km, k -> new ArrayList<>()).add(route.getPaceSeconds());
+        for (PaceSample route : routesWithPace) {
+            if (route.cumulativeDistanceMeters() != null) {
+                int km = route.cumulativeDistanceMeters() / 1000; // 0km, 1km, 2km...
+                paceByKm.computeIfAbsent(km, k -> new ArrayList<>()).add(route.paceSeconds());
             }
         }
 

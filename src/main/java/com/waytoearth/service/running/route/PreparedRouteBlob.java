@@ -16,7 +16,7 @@ public record PreparedRouteBlob(Outcome outcome, byte[] data, List<RoutePointDat
         ENCODED,
         /** 요청에 점이 없음(null·빈 목록) → blob을 안 쓴다(07 §8-3, 폴백 조회 + Phase 3 백필) */
         NO_POINTS,
-        /** 인코딩 실패(점 수 상한·NaN·null 좌표/sequence 등) → blob만 건너뛰고 완료는 성공(07 §8-1, G5) */
+        /** 인코딩 실패(5만 점 초과·정제 후 유효한 점 0개 등) → 경로 없이 완료 성공(07 §8-1, G5, §18 R3-1). 무효 점은 정제로 빼고 인코딩(R3-1b) */
         ENCODE_FAILED
     }
 

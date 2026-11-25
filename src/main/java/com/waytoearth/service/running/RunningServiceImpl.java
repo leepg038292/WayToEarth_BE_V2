@@ -9,11 +9,8 @@ import com.waytoearth.dto.response.running.RunningStartResponse;
 import com.waytoearth.entity.enums.RunningStatus;
 import com.waytoearth.entity.enums.RunningType;
 import com.waytoearth.entity.running.RunningRecord;
-import com.waytoearth.entity.running.RunningRoute;
 import com.waytoearth.entity.running.RunningRouteArchive;
 import com.waytoearth.entity.user.User;
-import com.waytoearth.event.RunningRouteArchiveRequestedEvent;
-import com.waytoearth.event.RunningRouteArchiveRequestedEvent.PointSnapshot;
 import com.waytoearth.service.running.route.PreparedRouteBlob;
 import com.waytoearth.service.running.route.RouteBlobPreparer;
 import com.waytoearth.service.running.route.RouteCodec;
@@ -30,7 +27,6 @@ import com.waytoearth.service.emblem.EmblemService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -61,7 +57,6 @@ public class RunningServiceImpl implements RunningService {
     private final EmblemService emblemService;  // 엠블럼 자동 지급
     private final com.waytoearth.service.crew.CrewStatisticsUpdater crewStatisticsUpdater;  // 크루 통계 반영 아웃박스 등록
     private final RedisTemplate<String, Object> redisTemplate;  // 완료된 러닝 상세 캐시 (write-through)
-    private final ApplicationEventPublisher eventPublisher;  // 러닝 경로 아카이브 복제 등 부가 이벤트 발행
     private final RouteBlobPreparer routeBlobPreparer;  // 경로 blob 인코딩 (여정 경로용 — 컨트롤러는 트랜잭션 전에 직접 호출)
     private final RunningRouteBlobWriter runningRouteBlobWriter;  // blob 1행 persist (완료 트랜잭션 안)
 
@@ -142,13 +137,9 @@ public class RunningServiceImpl implements RunningService {
         record.setAveragePaceSeconds(request.getAveragePaceSeconds());
         record.setCalories(request.getCalories());
 
-        if (request.getCurrentPoint() != null) {
-            record.addRoutePoint(
-                    request.getCurrentPoint().getLatitude(),
-                    request.getCurrentPoint().getLongitude(),
-                    request.getCurrentPoint().getSequence()
-            );
-        }
+        // currentPoint는 받기만 하고 저장하지 않는다 (06 §8.1 순서 3, 결정 (가)).
+        // 앱은 완료 때 전체 경로를 다시 보내고(07 §8-3), 그 경로만 blob에 저장한다. update 점은 번호가 안 맞는
+        // 샘플이라(F8) 아무도 읽지 않았다.
 
         runningRecordRepository.save(record);
     }
@@ -243,7 +234,7 @@ public class RunningServiceImpl implements RunningService {
             throw new UnauthorizedAccessException("해당 세션에 대한 권한이 없습니다.");
         }
 
-        // 멱등: 이미 완료된 세션이면 부수효과(통계·크루·경로·엠블럼·아카이브) 없이 첫 완료 결과를 그대로 돌려준다.
+        // 멱등: 이미 완료된 세션이면 부수효과(통계·크루·경로 blob·엠블럼) 없이 첫 완료 결과를 그대로 돌려준다.
         // 재시도·응답 유실 후 재전송·이중 탭으로 같은 완료가 여러 번 와도 한 번만 반영 (설계 06 §2 E1, 원칙 P3).
         // 행 잠금(findBySessionIdWithLock)이 동시 요청을 줄 세우므로, 뒤에 온 요청은 앞 요청 커밋 후의 완료 상태를 본다.
         // 반복 요청의 본문이 달라도 첫 완료 값을 유지한다(sessionId = 멱등 키).
@@ -254,8 +245,9 @@ public class RunningServiceImpl implements RunningService {
                 return cached.response();   // 첫 응답과 동일(엠블럼 지급 결과 포함)
             }
             // 캐시가 없으면 저장된 기록으로 재구성 — 이번 호출에서 새로 지급한 엠블럼은 없음.
-            // 경로는 상세 조회와 같은 순서(blob → archive → route)로: 캐시를 커밋 후에 쓰게 되면서(loss-07) 첫 완료 커밋 직후
-            // 캐시 쓰기 전에 재전송이 오면 여기로 온다 — getRoutes()(update 샘플 섞임)로 만들면 첫 응답과 점이 달라진다.
+            // 경로는 상세 조회와 같은 함수(resolveRoutePoints)로: 캐시를 커밋 후에 쓰게 되면서(loss-07) 첫 완료 커밋 직후
+            // 캐시 쓰기 전에 재전송이 오면 여기로 온다. 순서 3 이후 새 기록은 blob이거나(있으면) 빈 목록 — 첫 응답과 같다.
+            // (레거시·배포 경계 기록은 archive/route 폴백 — 07 §18.4 d7-03, 4단계에서 폴백 삭제)
             return buildCompleteResponse(record, new EmblemAwardResult(0, List.of()), resolveRoutePoints(record.getId()));
         }
 
@@ -277,26 +269,11 @@ public class RunningServiceImpl implements RunningService {
                 LocalDateTime.now(ZoneId.of("Asia/Seoul"))
         );
 
-        if (request.getRoutePoints() != null) {
-            request.getRoutePoints().forEach(p ->
-                    record.addRoutePoint(
-                            p.getLatitude(),
-                            p.getLongitude(),
-                            p.getSequence(),
-                            p.getTimestampSeconds(),
-                            p.getHeartRate(),
-                            p.getPaceSeconds(),
-                            p.getAltitude(),
-                            p.getAccuracy(),
-                            p.getCumulativeDistanceMeters()
-                    )
-            );
-        }
-
         RunningRecord savedRecord = runningRecordRepository.save(record);
 
-        // v1 이중 쓰기: running_route(N행)와 같은 트랜잭션에 blob 1행 (07 §8-1 최종 — 커밋 후 비동기는 조용한 누락이 생겨 기각).
-        // 인코딩은 이미 트랜잭션 전에 끝났다. 인코딩 실패·점 없음이면 blob만 없음 → 조회는 archive/route로 폴백.
+        // 경로는 blob 1행만 쓴다 (06 §8.1 순서 3 — running_route N행 쓰기·archive 복제 중단, 07 §18).
+        // 인코딩은 이미 트랜잭션 전에 끝났다. 인코딩 실패·점 없음이면 경로 없이 완료한다 — v1 앱은 완료가 실패하면
+        // 기록을 지우므로(L11) 경로 때문에 완료를 막지 않는다(G5). 실패는 지표 encode_failed + ERROR 로그.
         if (preparedRoute.hasBlob()) {
             runningRouteBlobWriter.write(savedRecord, preparedRoute.data());
         }
@@ -321,11 +298,9 @@ public class RunningServiceImpl implements RunningService {
         var awardResult = emblemService.scanAndAward(user.getId(), "DISTANCE");
 
         // 응답(=60일 캐시)의 경로: blob을 썼으면 blob 내용(디코딩한 요청 점, sequence 정렬) — 캐시 히트든 미스(blob 조회)든
-        // 같은 점이 나오게 (검토 rev-01). getRoutes()에는 러닝 중 update 샘플 점이 섞여 있다(07 §8-3 F8).
-        // blob이 없으면 기존대로 running_route 기준(캐시 만료 후 폴백 조회와 같은 원본).
-        RunningCompleteResponse response = preparedRoute.hasBlob()
-                ? buildCompleteResponse(savedRecord, awardResult, toSortedResponsePoints(preparedRoute.decodedPoints()))
-                : buildCompleteResponse(savedRecord, awardResult);
+        // 같은 점이 나오게 (검토 rev-01). blob이 없으면 저장된 경로가 없으므로 빈 목록(07 §18 결정 R3-4).
+        RunningCompleteResponse response = buildCompleteResponse(savedRecord, awardResult,
+                preparedRoute.hasBlob() ? toSortedResponsePoints(preparedRoute.decodedPoints()) : List.of());
 
         // 캐시는 커밋 후에 쓴다 (유실 검토 loss-07). 트랜잭션 안에서 쓰면 커밋이 실패해도 Redis에만 60일 남는다.
         // 여정 경로처럼 바깥 트랜잭션에 참여한 경우엔 바깥 커밋 뒤에 실행된다.
@@ -342,30 +317,9 @@ public class RunningServiceImpl implements RunningService {
             cacheRunningDetail(recordId, ownerId, response);
         }
 
-        // 좌표를 running_route_archive에 복제 요청 (AFTER_COMMIT + @Async로 처리, 실패해도 running_route로 폴백됨)
-        eventPublisher.publishEvent(new RunningRouteArchiveRequestedEvent(
-                savedRecord.getId(),
-                toPointSnapshots(savedRecord.getRoutes())
-        ));
+        // running_route_archive 복제는 중단했다(06 §8.1 순서 3). 리스너·Writer·executor는 4단계에서 테이블과 함께 삭제.
 
         return response;
-    }
-
-    private RunningCompleteResponse buildCompleteResponse(RunningRecord savedRecord, EmblemAwardResult awardResult) {
-        return buildCompleteResponse(savedRecord, awardResult, savedRecord.getRoutes().stream()
-                .map(rt -> RunningCompleteResponse.RoutePoint.builder()
-                        .latitude(rt.getLatitude())
-                        .longitude(rt.getLongitude())
-                        .sequence(rt.getSequence())
-                        .timestampSeconds(rt.getTimestampSeconds())
-                        .heartRate(rt.getHeartRate())
-                        .paceSeconds(rt.getPaceSeconds())
-                        .altitude(rt.getAltitude())
-                        .accuracy(rt.getAccuracy())
-                        .cumulativeDistanceMeters(rt.getCumulativeDistanceMeters())
-                        .build()
-                )
-                .collect(Collectors.toList()));
     }
 
     private RunningCompleteResponse buildCompleteResponse(RunningRecord savedRecord, EmblemAwardResult awardResult,
@@ -386,25 +340,6 @@ public class RunningServiceImpl implements RunningService {
                 .emblemAwardResult(awardResult)
                 .runningType(savedRecord.getRunningType().name())
                 .build();
-    }
-
-    private List<PointSnapshot> toPointSnapshots(List<RunningRoute> routes) {
-        LocalDateTime now = LocalDateTime.now(ZoneId.of("Asia/Seoul"));
-        return routes.stream()
-                .map(rt -> new PointSnapshot(
-                        rt.getSequence(),
-                        rt.getLatitude(),
-                        rt.getLongitude(),
-                        rt.getTimestampSeconds(),
-                        rt.getHeartRate(),
-                        rt.getPaceSeconds(),
-                        rt.getAltitude(),
-                        rt.getAccuracy(),
-                        rt.getCumulativeDistanceMeters(),
-                        now,
-                        now
-                ))
-                .collect(Collectors.toList());
     }
 
     @Override
@@ -438,7 +373,8 @@ public class RunningServiceImpl implements RunningService {
             throw new UnauthorizedAccessException("해당 기록에 대한 권한이 없습니다.");
         }
 
-        List<RunningCompleteResponse.RoutePoint> routePoints = resolveRoutePoints(recordId);
+        ResolvedRoute resolved = resolveRoute(recordId);
+        List<RunningCompleteResponse.RoutePoint> routePoints = resolved.points();
 
         RunningCompleteResponse response = RunningCompleteResponse.builder()
                 .runningRecordId(r.getId())
@@ -457,26 +393,45 @@ public class RunningServiceImpl implements RunningService {
                 .runningType(r.getRunningType().name())
                 .build();
 
-        cacheRunningDetail(r.getId(), r.getUser().getId(), response);
+        // blob 디코딩이 실패한 응답은 캐시하지 않는다(07 §18 결정 6·검토 d7-04): 새 기록은 폴백 테이블이 비어 빈 경로가 나오는데,
+        // 캐시하면 손상을 고치거나 다시 백필해도 60일 동안 빈 경로가 보인다. 매 조회 ERROR 로그로 드러나게 둔다.
+        if (!resolved.blobCorrupt()) {
+            cacheRunningDetail(r.getId(), r.getUser().getId(), response);
+        }
 
         return response;
     }
 
     /**
      * 조회 순서: running_route_blob(기록당 1행) → running_route_archive(복합키) → running_route (06 §5.8, 07 §5).
-     * blob이 없으면(Phase 2 이중 쓰기 이전 기록) 아카이브로, 아카이브도 없으면(도입 이전이거나 비동기 복제 실패)
-     * running_route로 내려간다. blob이 손상돼 디코딩이 실패해도 원본 테이블이 남아 있는 전환 기간에는
-     * 500 대신 다음 단계로 내려가고 오류 로그를 남긴다(07 B6).
+     * 06 §8.1 순서 3부터 완료는 blob만 쓴다 → 새 기록은 blob이 있거나(정상) 경로가 아예 없다(인코딩 실패·점 없음 —
+     * 두 폴백 테이블도 비어 있어 빈 목록). archive/route 폴백은 blob 이전 레거시 기록용이고 4단계에서 삭제한다.
+     * blob 디코딩이 실패하면 500 대신 폴백으로 내려가고 오류 로그를 남긴다(07 B6) — 새 기록이면 빈 목록이 된다(07 §18.4 d7-04).
      */
     private List<RunningCompleteResponse.RoutePoint> resolveRoutePoints(Long recordId) {
+        return resolveRoute(recordId).points();
+    }
+
+    /** 경로 점 + blob 디코딩 실패 여부(실패한 응답은 캐시하지 않기 위해 — 07 §18 결정 6). */
+    private record ResolvedRoute(List<RunningCompleteResponse.RoutePoint> points, boolean blobCorrupt) {
+    }
+
+    private ResolvedRoute resolveRoute(Long recordId) {
         var blob = runningRouteBlobRepository.findDataByRunningRecordId(recordId);
+        boolean corrupt = false;
         if (blob.isPresent()) {
             try {
-                return toSortedResponsePoints(RouteCodec.decode(blob.get()));
+                return new ResolvedRoute(toSortedResponsePoints(RouteCodec.decode(blob.get())), false);
             } catch (RouteCodecException e) {
-                log.error("running_route_blob 디코딩 실패 — 아카이브/원본으로 폴백: runningRecordId={}", recordId, e);
+                corrupt = true;
+                log.error("running_route_blob 디코딩 실패 — 아카이브/원본으로 폴백, 응답 캐시 안 함: runningRecordId={}", recordId, e);
             }
         }
+        return new ResolvedRoute(legacyRoutePoints(recordId), corrupt);
+    }
+
+    /** blob 이전 레거시 기록의 폴백: archive → running_route. 4단계에서 삭제. */
+    private List<RunningCompleteResponse.RoutePoint> legacyRoutePoints(Long recordId) {
 
         List<RunningRouteArchive> archived =
                 runningRouteArchiveRepository.findById_RunningRecordIdOrderById_SequenceAsc(recordId);
