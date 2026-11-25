@@ -556,28 +556,22 @@ public class RunningAnalysisService {
     }
 
     /**
-     * 경로 점 읽기: running_route_blob 우선, 없으면(blob 도입 이전 레거시 기록) running_route (07 §18 결정 R3-2).
-     * 완료 API는 이제 blob만 쓰므로(06 §8.1 순서 3) running_route만 읽으면 새 기록의 구간 분석이 조용히 빠진다.
-     * running_route에 섞인 update 샘플은 pace가 null이라 원래도 아래 필터에서 빠졌다 → 결과는 같다.
-     * 폴백은 4단계(테이블 삭제)에서 같이 지운다.
+     * 경로 점 읽기: running_route_blob (07 §18 결정 R3-2). 06 §8.1 순서 4에서 running_route 폴백 삭제(07 §19).
+     * blob이 없거나 디코딩이 실패하면 구간 데이터 없음 — 분석은 구간 절만 빼고 계속한다.
      */
     private List<PaceSample> loadPaceSamples(RunningRecord record) {
         var blob = runningRouteBlobRepository.findDataByRunningRecordId(record.getId());
-        if (blob.isPresent()) {
-            try {
-                return RouteCodec.decode(blob.get()).stream()
-                        .map(p -> new PaceSample(p.paceSeconds(), p.cumulativeDistanceMeters()))
-                        .toList();
-            } catch (RouteCodecException e) {
-                log.error("running_route_blob 디코딩 실패 — running_route로 폴백: runningRecordId={}", record.getId(), e);
-            }
-        }
-        if (record.getRoutes() == null) {
+        if (blob.isEmpty()) {
             return List.of();
         }
-        return record.getRoutes().stream()
-                .map(r -> new PaceSample(r.getPaceSeconds(), r.getCumulativeDistanceMeters()))
-                .toList();
+        try {
+            return RouteCodec.decode(blob.get()).stream()
+                    .map(p -> new PaceSample(p.paceSeconds(), p.cumulativeDistanceMeters()))
+                    .toList();
+        } catch (RouteCodecException e) {
+            log.error("running_route_blob 디코딩 실패 — 구간 분석 생략: runningRecordId={}", record.getId(), e);
+            return List.of();
+        }
     }
 
     /**
