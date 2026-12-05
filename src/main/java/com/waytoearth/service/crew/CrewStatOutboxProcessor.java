@@ -89,7 +89,7 @@ public class CrewStatOutboxProcessor {
         BigDecimal paceSeconds = BigDecimal.valueOf(outbox.getDurationSeconds())
                 .divide(distanceKm, 2, RoundingMode.HALF_UP);
 
-        crewStatisticsService.getOrCreateMonthlyStatistics(outbox.getCrewId(), outbox.getMonth());
+        crewStatisticsService.ensureMonthlyStatistics(outbox.getCrewId(), outbox.getMonth());
 
         crewStatisticsRepository.updateStatisticsAndPaceAtomically(
                 outbox.getCrewId(), outbox.getMonth(), 1, distanceKm,

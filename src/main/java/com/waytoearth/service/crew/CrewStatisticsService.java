@@ -11,9 +11,9 @@ import java.util.Optional;
 public interface CrewStatisticsService {
 
     /**
-     * 크루의 월간 통계 조회 (없으면 생성)
+     * 크루의 월간 통계 row가 있게 함 (없으면 생성, 동시 생성 경합에서도 예외 없음)
      */
-    CrewStatisticsEntity getOrCreateMonthlyStatistics(Long crewId, String month);
+    void ensureMonthlyStatistics(Long crewId, String month);
 
     /**
      * 크루의 월간 통계 조회 (존재하는 경우만)
