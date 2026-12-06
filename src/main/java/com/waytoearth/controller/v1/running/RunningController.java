@@ -26,6 +26,7 @@ import org.springframework.web.bind.annotation.*;
 public class RunningController {
 
     private final RunningService runningService;
+    private final com.waytoearth.service.running.route.RouteBlobPreparer routeBlobPreparer;
 
     @Operation(summary = "러닝 시작")
     @PostMapping("/start")
@@ -71,7 +72,10 @@ public class RunningController {
     public ResponseEntity<ApiResponse<RunningCompleteResponse>> complete(
             @AuthUser AuthenticatedUser user,
             @RequestBody RunningCompleteRequest request) {
-        RunningCompleteResponse response = runningService.completeRunning(user, request);
+        // 경로 인코딩은 트랜잭션 밖(여기)에서 — 인코딩 시간이 DB 커넥션 점유에 안 들어가게 (07 §8-1).
+        // 실패해도 예외를 던지지 않고 blob만 건너뛴다.
+        var preparedRoute = routeBlobPreparer.prepare(request);
+        RunningCompleteResponse response = runningService.completeRunning(user, request, preparedRoute);
         return ResponseEntity.ok(ApiResponse.success(response, "러닝이 성공적으로 완료되었습니다."));
     }
 

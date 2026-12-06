@@ -20,7 +20,12 @@ public interface RunningService {
 
     void resumeRunning(AuthenticatedUser user, RunningPauseResumeRequest request);
 
+    /** 경로 인코딩까지 이 안(트랜잭션 안)에서 한다. 점을 보내지 않는 여정 진행 경로용 — 점이 있는 완료는 아래 오버로드로. */
     RunningCompleteResponse completeRunning(AuthenticatedUser user, RunningCompleteRequest request);
+
+    /** @param preparedRoute 트랜잭션 전에 {@code RouteBlobPreparer}로 만든 경로 blob (07 §8-1) */
+    RunningCompleteResponse completeRunning(AuthenticatedUser user, RunningCompleteRequest request,
+                                            com.waytoearth.service.running.route.PreparedRouteBlob preparedRoute);
 
     // 제목 수정
     void updateTitle(AuthenticatedUser user, Long recordId, RunningTitleUpdateRequest request);

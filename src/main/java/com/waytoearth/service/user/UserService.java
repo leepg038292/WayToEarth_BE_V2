@@ -345,7 +345,7 @@ public class UserService {
             log.debug("[UserService] 크루 통계 MVP 참조 해제 완료 - count: {}", clearedMvpCount);
         }
 
-        // 5-6. 러닝 기록 삭제 (RunningRoute는 cascade로 자동 삭제됨)
+        // 5-6. 러닝 기록 삭제 (경로 running_route_blob은 DB FK ON DELETE CASCADE로 함께 삭제됨)
         runningRecordRepository.deleteByUserId(userId);
         log.debug("[UserService] 러닝 기록 삭제 완료");
 

@@ -9,8 +9,6 @@ import lombok.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.List;
 
 @Entity
 @Table(
@@ -91,11 +89,7 @@ public class RunningRecord extends BaseTimeEntity {
     @Column(name = "ended_at")
     private LocalDateTime endedAt;
 
-    /** 경로 데이터 */
-    @OneToMany(mappedBy = "runningRecord", cascade = CascadeType.ALL, orphanRemoval = true)
-    @OrderBy("sequence ASC")
-    @Builder.Default
-    private List<RunningRoute> routes = new ArrayList<>();
+    /** 경로 데이터: running_route_blob(기록당 1행, RunningRouteBlob)에 있다 — 06 §8.1 순서 4에서 running_route 연관 삭제. */
 
     /** 러닝 완료 처리 */
     public void complete(BigDecimal distanceKm, Integer durationSeconds, Integer paceSec,
@@ -115,29 +109,5 @@ public class RunningRecord extends BaseTimeEntity {
     public void complete(BigDecimal distanceKm, Integer durationSeconds, Integer paceSec,
                          Integer calories, LocalDateTime endedAt) {
         this.complete(distanceKm, durationSeconds, paceSec, calories, null, null, endedAt);
-    }
-
-    /** 경로 포인트 추가 (차트용 상세 데이터 포함) */
-    public void addRoutePoint(Double latitude, Double longitude, Integer sequence,
-                              Integer timestampSeconds, Integer heartRate, Integer paceSeconds,
-                              Double altitude, Double accuracy, Integer cumulativeDistanceMeters) {
-        RunningRoute route = RunningRoute.builder()
-                .runningRecord(this)
-                .latitude(latitude)
-                .longitude(longitude)
-                .sequence(sequence)
-                .timestampSeconds(timestampSeconds)
-                .heartRate(heartRate)
-                .paceSeconds(paceSeconds)
-                .altitude(altitude)
-                .accuracy(accuracy)
-                .cumulativeDistanceMeters(cumulativeDistanceMeters)
-                .build();
-        this.routes.add(route);
-    }
-
-    /** 경로 포인트 추가 (하위 호환성 유지 - 기본 3개 필드만) */
-    public void addRoutePoint(Double latitude, Double longitude, Integer sequence) {
-        this.addRoutePoint(latitude, longitude, sequence, null, null, null, null, null, null);
     }
 }
