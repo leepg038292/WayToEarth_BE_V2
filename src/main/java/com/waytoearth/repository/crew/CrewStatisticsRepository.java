@@ -35,6 +35,20 @@ public interface CrewStatisticsRepository extends JpaRepository<CrewStatisticsEn
     boolean existsByCrewAndMonth(CrewEntity crew, String month);
 
     /**
+     * 이번 달 통계 row가 없으면 만들고, 이미 있으면(동시에 다른 트랜잭션이 먼저 만듦) 아무것도 안 함.
+     * (crew_id, month) 유니크 제약 위반을 예외 대신 ON DUPLICATE KEY로 받아서, 경합에서 져도
+     * 호출한 트랜잭션·Hibernate 세션이 깨지지 않음(예외를 잡고 재조회하던 이전 방식은 세션이 깨져
+     * 매번 실패했음 — docs/study/11).
+     */
+    @Modifying
+    @Query(value = "INSERT INTO crew_statistics " +
+            "(crew_id, month, run_count, total_distance, active_members, version, created_at, updated_at) " +
+            "VALUES (:crewId, :month, 0, 0, :activeMembers, 0, NOW(6), NOW(6)) " +
+            "ON DUPLICATE KEY UPDATE id = id", nativeQuery = true)
+    int insertIfAbsent(@Param("crewId") Long crewId, @Param("month") String month,
+                       @Param("activeMembers") int activeMembers);
+
+    /**
      * 러닝횟수·총거리·활성멤버·평균페이스를 전부 SQL 한 문장으로 원자적으로 갱신.
      *
      * 주의(실측으로 확인한 MariaDB 동작): UPDATE의 SET절은 왼쪽에서 오른쪽으로 "순차 평가"됨 —

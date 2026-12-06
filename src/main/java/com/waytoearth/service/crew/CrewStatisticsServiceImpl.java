@@ -11,10 +11,8 @@ import com.waytoearth.repository.crew.CrewStatisticsRepository;
 import com.waytoearth.repository.crew.CrewMemberRepository;
 import com.waytoearth.repository.user.UserRepository;
 import com.waytoearth.service.ranking.CrewRankingService;
-import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.retry.annotation.Backoff;
 import org.springframework.retry.annotation.Retryable;
 import org.springframework.stereotype.Service;
@@ -36,46 +34,27 @@ public class CrewStatisticsServiceImpl implements CrewStatisticsService {
     private final CrewMemberRepository crewMemberRepository;
     private final UserRepository userRepository;
     private final CrewRankingService crewRankingService;
-    private final EntityManager entityManager;
 
     /**
      * "조회해서 없으면 생성"은 동시에 여러 트랜잭션이 같은 크루의 첫 통계 row를 만들려고 하면
-     * 전부 "없다"고 보고 각자 INSERT를 시도하는 경쟁 상태(TOCTOU race)가 생김 — 실측 부하테스트에서
-     * "Query did not return a unique result: 2 results were returned" 예외로 실제 발생 확인됨.
-     * (crew_id, month) 유니크 제약(DB 레벨)으로 중복 저장 자체를 막고, 그 제약 위반이 발생하면
-     * "누군가 나보다 먼저 만들었다"는 뜻이므로 그 row를 다시 조회해서 반환함.
+     * 전부 "없다"고 보고 각자 INSERT를 시도하는 경쟁 상태(TOCTOU race)가 생김.
+     * (crew_id, month) 유니크 제약으로 중복 저장을 막고, 그 위반은 INSERT … ON DUPLICATE KEY로
+     * 예외 없이 흡수함. 호출처는 반환값이 필요 없음(실제 반영은 원자적 UPDATE가 최신 row에 함).
      */
     @Override
     @Transactional
-    public CrewStatisticsEntity getOrCreateMonthlyStatistics(Long crewId, String month) {
+    public void ensureMonthlyStatistics(Long crewId, String month) {
         CrewEntity crew = getCrewEntity(crewId);
 
-        Optional<CrewStatisticsEntity> existing = statisticsRepository.findByCrewAndMonth(crew, month);
-
-        if (existing.isPresent()) {
-            return existing.get();
+        if (statisticsRepository.existsByCrewAndMonth(crew, month)) {
+            return;
         }
 
         long activeMemberCount = crewMemberRepository.countByCrew(crew);
-
-        CrewStatisticsEntity newStats = CrewStatisticsEntity.builder()
-                .crew(crew)
-                .month(month)
-                .activeMembers((int) activeMemberCount)
-                .build();
-
-        try {
-            CrewStatisticsEntity saved = statisticsRepository.saveAndFlush(newStats);
-            log.info("새로운 월간 통계가 생성되었습니다. crewId: {}, month: {}", crewId, month);
-            return saved;
-        } catch (DataIntegrityViolationException e) {
-            // 유니크 제약 위반 = 동시에 다른 트랜잭션이 먼저 만듦. 실패한 엔티티를 영속성 컨텍스트에서
-            // 떼어내고, 먼저 만들어진 진짜 row를 다시 조회해서 반환.
-            entityManager.detach(newStats);
-            log.debug("월간 통계 생성 경합 발생, 기존 row 재조회. crewId: {}, month: {}", crewId, month);
-            return statisticsRepository.findByCrewAndMonth(crew, month)
-                    .orElseThrow(() -> e);
-        }
+        // 반환값으로 '내가 만들었는지'는 못 가림: MariaDB 드라이버 기본값(useAffectedRows=false)은
+        // ON DUPLICATE KEY로 기존 row를 만났을 때도 1을 돌려줌(실측: 동시 2건 모두 1).
+        statisticsRepository.insertIfAbsent(crewId, month, (int) activeMemberCount);
+        log.info("월간 통계 row가 없어 생성했습니다(동시에 먼저 생겼으면 그대로 둠). crewId: {}, month: {}", crewId, month);
     }
 
     @Override
@@ -167,7 +146,7 @@ public class CrewStatisticsServiceImpl implements CrewStatisticsService {
         // 기존 통계가 있는지 확인
         if (!statisticsRepository.existsByCrewAndMonth(crew, newMonth)) {
             // 새 달 통계 생성
-            getOrCreateMonthlyStatistics(crewId, newMonth);
+            ensureMonthlyStatistics(crewId, newMonth);
 
             log.info("새 달 통계가 초기화되었습니다. crewId: {}, month: {}", crewId, newMonth);
         }
