@@ -50,6 +50,10 @@ def loadDotenvTo(task) {
 }
 
 dependencies {
+	// Sentry: log.error를 이슈로 보낸다. SENTRY_DSN이 비어 있으면 아무것도 보내지 않는다.
+	implementation 'io.sentry:sentry-spring-boot-starter-jakarta:8.68.0'
+	implementation 'io.sentry:sentry-logback:8.68.0'
+
 	// QueryDSL
 	implementation "com.querydsl:querydsl-jpa:${querydslVersion}:jakarta"
 	annotationProcessor "com.querydsl:querydsl-apt:${querydslVersion}:jakarta"
