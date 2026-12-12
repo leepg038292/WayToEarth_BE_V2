@@ -1,6 +1,6 @@
 package com.waytoearth.service.crew;
 
-import com.waytoearth.config.web.RequestIds;
+import com.waytoearth.config.web.Traces;
 import com.waytoearth.entity.crew.CrewStatUpdateOutbox;
 import com.waytoearth.repository.crew.CrewStatUpdateOutboxRepository;
 import com.waytoearth.repository.crew.CrewStatisticsRepository;
@@ -38,6 +38,7 @@ public class CrewStatOutboxProcessor {
     private final CrewStatUpdateOutboxRepository outboxRepository;
     private final CrewStatisticsRepository crewStatisticsRepository;
     private final CrewStatisticsService crewStatisticsService;
+    private final Traces traces;
 
     /**
      * @return 이번 호출로 실제 처리가 일어났으면 true, 이미 다른 곳에서 먼저 처리해서 없어졌으면 false
@@ -52,7 +53,7 @@ public class CrewStatOutboxProcessor {
         }
         CrewStatUpdateOutbox outbox = found.get();
 
-        RequestIds.run(outbox.getRequestId(), () -> {
+        traces.continued(outbox.getTraceparent(), "crew-stat.apply", () -> {
             applyToStatistics(outbox);
             outboxRepository.delete(outbox);
         });
@@ -65,7 +66,7 @@ public class CrewStatOutboxProcessor {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordFailure(Long outboxId, Exception cause) {
-        outboxRepository.findById(outboxId).ifPresent(outbox -> RequestIds.run(outbox.getRequestId(), () -> {
+        outboxRepository.findById(outboxId).ifPresent(outbox -> traces.continued(outbox.getTraceparent(), "crew-stat.failure", () -> {
             int attempts = outbox.getAttemptCount() + 1;
             outbox.setAttemptCount(attempts);
             if (attempts >= MAX_ATTEMPTS) {

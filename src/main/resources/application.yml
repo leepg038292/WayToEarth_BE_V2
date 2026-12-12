@@ -115,10 +115,16 @@ cache:
     key-prefix: "waytoearth:"
 
 # 개인정보는 보내지 않는다(send-default-pii 기본값 false).
-# 로그의 레벨 옆에 요청 ID를 남긴다.
+# 로그에 트레이스 ID와 스팬 ID를 남긴다.
 logging:
   pattern:
-    level: "%5p [%X{requestId:-}]"
+    correlation: "[%X{traceId:-},%X{spanId:-}] "
+
+# 지금은 트레이스를 모으는 서버가 없어 ID만 로그에 남는다.
+management:
+  tracing:
+    sampling:
+      probability: 1.0
 
 sentry:
   dsn: ${SENTRY_DSN:}

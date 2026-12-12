@@ -123,6 +123,9 @@ dependencies {
 
 	// Actuator (헬스체크용 - ALB/배포 환경에서 필요)
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	// 트레이스 ID, 스팬 ID를 만들고 로그에 남긴다
+	implementation 'io.micrometer:micrometer-tracing-bridge-otel'
+	implementation 'io.micrometer:context-propagation'
 
 	// .env 로더
 	implementation 'me.paulschwarz:spring-dotenv:3.0.0'
