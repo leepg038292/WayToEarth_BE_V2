@@ -126,6 +126,8 @@ dependencies {
 	// 트레이스 ID, 스팬 ID를 만들고 로그에 남긴다
 	implementation 'io.micrometer:micrometer-tracing-bridge-otel'
 	implementation 'io.micrometer:context-propagation'
+	// /actuator/prometheus로 지표를 내보낸다
+	runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 
 	// .env 로더
 	implementation 'me.paulschwarz:spring-dotenv:3.0.0'
