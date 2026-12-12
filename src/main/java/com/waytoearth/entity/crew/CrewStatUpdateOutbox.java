@@ -51,6 +51,10 @@ public class CrewStatUpdateOutbox extends BaseTimeEntity {
     @Builder.Default
     private Integer attemptCount = 0;
 
+    /** 이 항목을 만든 요청의 ID. 재처리 로그를 원래 요청과 잇는다. */
+    @Column(name = "request_id", length = 64)
+    private String requestId;
+
     public enum OutboxStatus {
         PENDING, FAILED
     }

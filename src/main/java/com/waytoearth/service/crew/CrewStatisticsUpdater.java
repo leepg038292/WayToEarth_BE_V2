@@ -1,5 +1,6 @@
 package com.waytoearth.service.crew;
 
+import com.waytoearth.config.web.RequestIds;
 import com.waytoearth.entity.crew.CrewMemberEntity;
 import com.waytoearth.entity.crew.CrewStatUpdateOutbox;
 import com.waytoearth.event.RunningCompletedEvent;
@@ -49,6 +50,7 @@ public class CrewStatisticsUpdater {
                     .distanceKm(BigDecimal.valueOf(distanceKm))
                     .durationSeconds(durationSeconds.longValue())
                     .isNewActiveMember(false) // 기존 updateStatisticsAfterRun과 동일하게 유지
+                    .requestId(RequestIds.current())
                     .build());
 
             // 커밋 이후(AFTER_COMMIT) 빠른 경로가 이 outbox를 바로 처리 시도함.

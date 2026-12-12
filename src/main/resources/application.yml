@@ -115,5 +115,10 @@ cache:
     key-prefix: "waytoearth:"
 
 # 개인정보는 보내지 않는다(send-default-pii 기본값 false).
+# 로그의 레벨 옆에 요청 ID를 남긴다.
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"
+
 sentry:
   dsn: ${SENTRY_DSN:}

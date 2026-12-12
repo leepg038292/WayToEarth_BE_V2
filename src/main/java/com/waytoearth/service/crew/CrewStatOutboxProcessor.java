@@ -1,5 +1,6 @@
 package com.waytoearth.service.crew;
 
+import com.waytoearth.config.web.RequestIds;
 import com.waytoearth.entity.crew.CrewStatUpdateOutbox;
 import com.waytoearth.repository.crew.CrewStatUpdateOutboxRepository;
 import com.waytoearth.repository.crew.CrewStatisticsRepository;
@@ -51,8 +52,10 @@ public class CrewStatOutboxProcessor {
         }
         CrewStatUpdateOutbox outbox = found.get();
 
-        applyToStatistics(outbox);
-        outboxRepository.delete(outbox);
+        RequestIds.run(outbox.getRequestId(), () -> {
+            applyToStatistics(outbox);
+            outboxRepository.delete(outbox);
+        });
         return true;
     }
 
@@ -62,7 +65,7 @@ public class CrewStatOutboxProcessor {
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordFailure(Long outboxId, Exception cause) {
-        outboxRepository.findById(outboxId).ifPresent(outbox -> {
+        outboxRepository.findById(outboxId).ifPresent(outbox -> RequestIds.run(outbox.getRequestId(), () -> {
             int attempts = outbox.getAttemptCount() + 1;
             outbox.setAttemptCount(attempts);
             if (attempts >= MAX_ATTEMPTS) {
@@ -74,7 +77,7 @@ public class CrewStatOutboxProcessor {
                         outboxId, attempts, cause.getMessage());
             }
             outboxRepository.save(outbox);
-        });
+        }));
     }
 
     private void applyToStatistics(CrewStatUpdateOutbox outbox) {
